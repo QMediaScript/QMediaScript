@@ -2,6 +2,22 @@ QMediaScript (QPS) — v3.2.0
 
 QMediaScript (QPS) es un lenguaje declarativo y runtime de ejecución directa en el navegador diseñado para construir aplicaciones multimedia, reproductores de audio/vídeo, visualizadores en tiempo real y herramientas interactivas sin compiladores, bundlers ni configuraciones complejas.
 
+Nota: ejecuta este bootloader junto a tu archivo.qps , pero con python -m http.server 8000 o un alojador web debido a que usa fetch , si no sigues el paso, QMediaScript no podrá ejecutar el archivo.
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ejecutador QPS</title>
+  <!-- Runtime QMediaScript v3.2.0-SE -->
+  <script src="https://cdn.jsdelivr.net/gh/nevisbaez34-creator/QMediaScript/qps.js"></script>
+</head>
+<body>
+  <!-- Carga externa aprovechando el auto-inicializador bootQPS() -->
+  <script type="text/qps" src="file.qps"></script>
+</body>
+</html>
+
 Recuerda que todas las importaciones deben estar en paréntesis, ej: (call:math)
 
 Tabla de contenidos
