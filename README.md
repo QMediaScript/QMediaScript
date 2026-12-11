@@ -2,6 +2,8 @@ QMediaScript (QPS) — v3.2.0
 
 QMediaScript (QPS) es un lenguaje declarativo y runtime de ejecución directa en el navegador diseñado para construir aplicaciones multimedia, reproductores de audio/vídeo, visualizadores en tiempo real y herramientas interactivas sin compiladores, bundlers ni configuraciones complejas.
 
+Recuerda que todas las importaciones deben estar en paréntesis, ej: (call:math)
+
 Tabla de contenidos
 
 Inicio rápido
@@ -18,9 +20,9 @@ call:cdn
 
 call:css
 
-call:html
+call:html as ui
 
-call:js
+call:js as appLogic
 
 Canales Multimedia, Cálculo y Gráficos (v3.0+)
 
