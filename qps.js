@@ -1,1124 +1,1271 @@
 /**
- * QPS Runtime v3.1 (Quail Play & Script)
- * Canales soportados:
- *   Multimedia: (call:video), (call:audio), (call:image)
- *   Interfaz:   (call:html), (call:css), (call:cdn), (call:favicon), (call:vectorials)
- *   Código/Red: (call:js), (call:wasm), (call:other), (call:api), (call:math)
+ * QMediaScript (QPS) Runtime & Interpreter — v3.2
+ * Lenguaje declarativo multimedia para navegador
+ * © Quail Software
  */
+(function (global) {
+  'use strict';
 
-const TokenType = {
-  LPAREN: 'LPAREN', RPAREN: 'RPAREN',
-  LBRACE: 'LBRACE', RBRACE: 'RBRACE',
-  COLON: 'COLON', DOT: 'DOT', EQUALS: 'EQUALS',
-  COMMA: 'COMMA', SEMI: 'SEMI',
-  OP: 'OP',
-  NUMBER: 'NUMBER', TIME: 'TIME', STRING: 'STRING',
-  BOOL: 'BOOL', IDENT: 'IDENT',
-  EOF: 'EOF'
-};
+  const QPS_VERSION = '3.2.0';
 
-class Lexer {
-  constructor(source) {
-    this.src = source;
-    this.pos = 0;
-    this.line = 1;
+  /* ==========================================================================
+     1. LEXER (Tokenizador con soporte para comentarios, bloques ``, "", '', $)
+     ========================================================================== */
+  const TokenType = {
+    LPAREN: 'LPAREN',
+    RPAREN: 'RPAREN',
+    COLON: 'COLON',
+    DOT: 'DOT',
+    EQUALS: 'EQUALS',
+    SEMI: 'SEMI',
+    COMMA: 'COMMA',
+    IDENT: 'IDENT',
+    STRING: 'STRING',
+    NUMBER: 'NUMBER',
+    BOOL: 'BOOL',
+    EOF: 'EOF'
+  };
+
+  class QPSLexer {
+    constructor(source) {
+      this.src = String(source || '');
+      this.pos = 0;
+      this.line = 1;
+    }
+
+    peek(offset) {
+      return this.src[this.pos + (offset || 0)] || '';
+    }
+
+    advance() {
+      const ch = this.src[this.pos++];
+      if (ch === '\n') this.line++;
+      return ch;
+    }
+
+    tokenize() {
+      const tokens = [];
+
+      while (this.pos < this.src.length) {
+        const ch = this.peek();
+
+        // Espacios en blanco y saltos de línea
+        if (/\s/.test(ch)) {
+          this.advance();
+          continue;
+        }
+
+        // Comentarios de línea con # o //
+        if (ch === '#' || (ch === '/' && this.peek(1) === '/')) {
+          while (this.pos < this.src.length && this.peek() !== '\n') {
+            this.advance();
+          }
+          continue;
+        }
+
+        // Comentarios de bloque /* ... */
+        if (ch === '/' && this.peek(1) === '*') {
+          this.advance();
+          this.advance();
+          while (this.pos < this.src.length && !(this.peek() === '*' && this.peek(1) === '/')) {
+            this.advance();
+          }
+          if (this.pos < this.src.length) {
+            this.advance();
+            this.advance();
+          }
+          continue;
+        }
+
+        // Símbolos estructurales
+        if (ch === '(') { tokens.push({ type: TokenType.LPAREN, value: '(', line: this.line }); this.advance(); continue; }
+        if (ch === ')') { tokens.push({ type: TokenType.RPAREN, value: ')', line: this.line }); this.advance(); continue; }
+        if (ch === ':') { tokens.push({ type: TokenType.COLON, value: ':', line: this.line }); this.advance(); continue; }
+        if (ch === '.') { tokens.push({ type: TokenType.DOT, value: '.', line: this.line }); this.advance(); continue; }
+        if (ch === '=') { tokens.push({ type: TokenType.EQUALS, value: '=', line: this.line }); this.advance(); continue; }
+        if (ch === ';') { tokens.push({ type: TokenType.SEMI, value: ';', line: this.line }); this.advance(); continue; }
+        if (ch === ',') { tokens.push({ type: TokenType.COMMA, value: ',', line: this.line }); this.advance(); continue; }
+
+        // Cadenas de texto (", ', `)
+        if (ch === '"' || ch === "'" || ch === '`') {
+          const quote = this.advance();
+          const startLine = this.line;
+          let value = '';
+          while (this.pos < this.src.length && this.peek() !== quote) {
+            const c = this.advance();
+            if (c === '\\' && this.pos < this.src.length) {
+              const next = this.advance();
+              if (next === 'n') value += '\n';
+              else if (next === 'r') value += '\r';
+              else if (next === 't') value += '\t';
+              else if (next === '\\') value += '\\';
+              else if (next === quote) value += quote;
+              else value += '\\' + next;
+            } else {
+              value += c;
+            }
+          }
+          if (this.peek() !== quote) {
+            throw new SyntaxError('[Línea ' + startLine + '] Cadena sin cerrar (' + quote + ')');
+          }
+          this.advance();
+          tokens.push({ type: TokenType.STRING, value: value, line: startLine });
+          continue;
+        }
+
+        // Números (enteros, decimales y negativos)
+        if (/[0-9]/.test(ch) || (ch === '-' && /[0-9]/.test(this.peek(1)))) {
+          const startLine = this.line;
+          let numStr = '';
+          if (this.peek() === '-') numStr += this.advance();
+          while (this.pos < this.src.length && /[0-9.]/.test(this.peek())) {
+            numStr += this.advance();
+          }
+          tokens.push({ type: TokenType.NUMBER, value: Number(numStr), line: startLine });
+          continue;
+        }
+
+        // Identificadores (incluye a-z, A-Z, _, $, -)
+        if (/[a-zA-Z_$]/.test(ch)) {
+          const startLine = this.line;
+          let ident = '';
+          while (this.pos < this.src.length && /[a-zA-Z0-9_$-]/.test(this.peek())) {
+            ident += this.advance();
+          }
+          if (ident === 'true' || ident === 'false') {
+            tokens.push({ type: TokenType.BOOL, value: ident === 'true', line: startLine });
+          } else {
+            tokens.push({ type: TokenType.IDENT, value: ident, line: startLine });
+          }
+          continue;
+        }
+
+        throw new SyntaxError('[Línea ' + this.line + "] Carácter inesperado: '" + ch + "'");
+      }
+
+      tokens.push({ type: TokenType.EOF, value: null, line: this.line });
+      return tokens;
+    }
   }
 
-  tokenize() {
-    const tokens = [];
-    while (this.pos < this.src.length) {
-      const ch = this.src[this.pos];
+  /* ==========================================================================
+     2. PARSER (Construcción del AST de QMediaScript)
+     ========================================================================== */
+  class QPSParser {
+    constructor(tokens) {
+      this.tokens = tokens;
+      this.pos = 0;
+    }
 
-      if (ch === ' ' || ch === '\t' || ch === '\r') {
-        this.pos++;
-        continue;
+    current() {
+      return this.tokens[this.pos] || { type: TokenType.EOF, value: null, line: 0 };
+    }
+
+    consume(type, expectedMsg) {
+      const tok = this.current();
+      if (tok.type !== type) {
+        throw new SyntaxError('[Línea ' + tok.line + '] Se esperaba ' + (expectedMsg || type) + ', se encontró ' + tok.type);
       }
-      if (ch === '\n') {
-        tokens.push({ type: TokenType.SEMI, value: '\n', line: this.line });
-        this.line++;
-        this.pos++;
-        continue;
+      this.pos++;
+      return tok;
+    }
+
+    parse() {
+      const statements = [];
+
+      while (this.current().type !== TokenType.EOF) {
+        const tok = this.current();
+
+        // Ignorar puntos y comas sueltos
+        if (tok.type === TokenType.SEMI) {
+          this.pos++;
+          continue;
+        }
+
+        // Directiva: (call:canal ["arg1", ...] [as alias])
+        if (tok.type === TokenType.LPAREN) {
+          statements.push(this.parseCallDirective());
+          continue;
+        }
+
+        // Directiva: ready for play;
+        if (tok.type === TokenType.IDENT && tok.value === 'ready') {
+          statements.push(this.parseReadyDirective());
+          continue;
+        }
+
+        // Asignación: destino.propiedad = valor
+        if (tok.type === TokenType.IDENT) {
+          statements.push(this.parseAssignment());
+          continue;
+        }
+
+        throw new SyntaxError('[Línea ' + tok.line + '] Instrucción no reconocida: ' + tok.value);
       }
 
-      // Comentarios (# o //)
-      if (ch === '#' || (ch === '/' && this.src[this.pos + 1] === '/')) {
-        while (this.pos < this.src.length && this.src[this.pos] !== '\n') this.pos++;
-        continue;
+      return statements;
+    }
+
+    parseCallDirective() {
+      const startTok = this.consume(TokenType.LPAREN, "'('");
+      const callKw = this.consume(TokenType.IDENT, "'call'");
+      if (callKw.value !== 'call') {
+        throw new SyntaxError('[Línea ' + callKw.line + "] Se esperaba 'call', se encontró '" + callKw.value + "'");
+      }
+      this.consume(TokenType.COLON, "':'");
+      const channelTok = this.consume(TokenType.IDENT, 'nombre del canal');
+
+      const args = [];
+      let alias = channelTok.value;
+
+      while (this.current().type !== TokenType.RPAREN && this.current().type !== TokenType.EOF) {
+        const cur = this.current();
+
+        if (cur.type === TokenType.IDENT && cur.value === 'as') {
+          this.pos++;
+          const aliasTok = this.consume(TokenType.IDENT, 'nombre de alias');
+          alias = aliasTok.value;
+          break;
+        }
+
+        if (cur.type === TokenType.STRING || cur.type === TokenType.NUMBER || cur.type === TokenType.BOOL) {
+          args.push(cur.value);
+          this.pos++;
+          if (this.current().type === TokenType.COMMA) this.pos++;
+          continue;
+        }
+
+        throw new SyntaxError('[Línea ' + cur.line + '] Argumento inválido en llamada a canal: ' + cur.value);
       }
 
-      const singles = {
-        '(': TokenType.LPAREN, ')': TokenType.RPAREN,
-        '{': TokenType.LBRACE, '}': TokenType.RBRACE,
-        ':': TokenType.COLON,  '.': TokenType.DOT,
-        ',': TokenType.COMMA,  ';': TokenType.SEMI
+      this.consume(TokenType.RPAREN, "')'");
+      if (this.current().type === TokenType.SEMI) this.pos++;
+
+      return {
+        type: 'CallDirective',
+        channel: channelTok.value,
+        args: args,
+        alias: alias,
+        line: startTok.line
       };
-      if (singles[ch]) {
-        tokens.push({ type: singles[ch], value: ch, line: this.line });
+    }
+
+    parseReadyDirective() {
+      const readyTok = this.consume(TokenType.IDENT, "'ready'");
+      const forTok = this.consume(TokenType.IDENT, "'for'");
+      const playTok = this.consume(TokenType.IDENT, "'play'");
+
+      if (forTok.value !== 'for' || playTok.value !== 'play') {
+        throw new SyntaxError('[Línea ' + readyTok.line + "] Sintaxis inválida, se esperaba 'ready for play;'");
+      }
+      if (this.current().type === TokenType.SEMI) this.pos++;
+
+      return {
+        type: 'ReadyDirective',
+        line: readyTok.line
+      };
+    }
+
+    parseAssignment() {
+      const targetTok = this.consume(TokenType.IDENT, 'identificador');
+      const path = [targetTok.value];
+
+      while (this.current().type === TokenType.DOT) {
         this.pos++;
-        continue;
+        const propTok = this.consume(TokenType.IDENT, 'propiedad');
+        path.push(propTok.value);
       }
 
-      if ('=!<>+-*/%'.includes(ch)) {
-        const two = this.src.slice(this.pos, this.pos + 2);
-        if (['==', '!=', '<=', '>=', '**'].includes(two)) {
-          tokens.push({ type: TokenType.OP, value: two, line: this.line });
-          this.pos += 2;
-        } else if (ch === '=') {
-          tokens.push({ type: TokenType.EQUALS, value: '=', line: this.line });
-          this.pos++;
-        } else {
-          tokens.push({ type: TokenType.OP, value: ch, line: this.line });
-          this.pos++;
+      this.consume(TokenType.EQUALS, "'='");
+
+      const valTok = this.current();
+      if (
+        valTok.type !== TokenType.STRING &&
+        valTok.type !== TokenType.NUMBER &&
+        valTok.type !== TokenType.BOOL
+      ) {
+        throw new SyntaxError('[Línea ' + valTok.line + '] Se esperaba un valor literal después de =');
+      }
+      this.pos++;
+      if (this.current().type === TokenType.SEMI) this.pos++;
+
+      return {
+        type: 'Assignment',
+        target: path[0],
+        property: path.slice(1).join('.') || 'value',
+        value: valTok.value,
+        line: targetTok.line
+      };
+    }
+  }
+
+  /* ==========================================================================
+     3. REGISTRO DE CANALES NATIVOS (v3.2)
+     ========================================================================== */
+  const ChannelFactories = {
+    /* --- Canal: favicon --- */
+    favicon: function (runtime, args) {
+      function applyFaviconHref(href) {
+        let link = document.querySelector('link[rel="icon"]');
+        if (!link) {
+          link = document.createElement('link');
+          link.rel = 'icon';
+          document.head.appendChild(link);
         }
-        continue;
+        link.href = href;
       }
 
-      // Cadenas: "...", '...' o multilínea `...`
-      if (ch === '"' || ch === "'" || ch === '`') {
-        const quote = ch;
-        this.pos++;
-        let str = '';
-        while (this.pos < this.src.length && this.src[this.pos] !== quote) {
-          if (this.src[this.pos] === '\\' && this.src[this.pos + 1] === quote) {
-            this.pos++;
+      if (args && args[0]) {
+        applyFaviconHref(args[0]);
+      }
+
+      return {
+        set svg(svgCode) {
+          const encoded = 'data:image/svg+xml,' + encodeURIComponent(String(svgCode).trim());
+          applyFaviconHref(encoded);
+        },
+        set href(url) {
+          applyFaviconHref(String(url));
+        },
+        set url(url) {
+          applyFaviconHref(String(url));
+        }
+      };
+    },
+
+    /* --- Canal: cdn --- */
+    cdn: function (runtime, args) {
+      const loadedUrls = runtime.loadedScripts;
+
+      function loadScript(url) {
+        const cleanUrl = String(url || '').trim();
+        if (!cleanUrl) return Promise.resolve();
+        if (loadedUrls.has(cleanUrl)) return Promise.resolve();
+
+        return new Promise(function (resolve, reject) {
+          const existing = document.querySelector('script[src="' + cleanUrl + '"]');
+          if (existing) {
+            loadedUrls.add(cleanUrl);
+            return resolve();
           }
-          if (this.src[this.pos] === '\n') this.line++;
-          str += this.src[this.pos++];
+          const script = document.createElement('script');
+          script.src = cleanUrl;
+          script.async = false;
+          script.onload = function () {
+            loadedUrls.add(cleanUrl);
+            resolve();
+          };
+          script.onerror = function () {
+            reject(new Error('[QPS:CDN] No se pudo cargar: ' + cleanUrl));
+          };
+          document.head.appendChild(script);
+        });
+      }
+
+      if (args && args.length > 0) {
+        for (let i = 0; i < args.length; i++) {
+          runtime.pendingPromises.push(loadScript(args[i]));
         }
-        if (this.pos >= this.src.length) {
-          throw new SyntaxError(`[Línea ${this.line}] Cadena sin cerrar`);
+      }
+
+      return {
+        set src(url) {
+          runtime.pendingPromises.push(loadScript(url));
+        },
+        load: loadScript
+      };
+    },
+
+    /* --- Canal: css --- */
+    css: function (runtime, args) {
+      const styleEl = document.createElement('style');
+      styleEl.setAttribute('data-qps-style', 'true');
+      document.head.appendChild(styleEl);
+
+      if (args && args[0]) {
+        styleEl.textContent = String(args[0]);
+      }
+
+      return {
+        element: styleEl,
+        set code(cssText) {
+          styleEl.textContent = String(cssText);
+        },
+        append(cssText) {
+          styleEl.textContent += '\n' + String(cssText);
         }
-        this.pos++;
-        tokens.push({ type: TokenType.STRING, value: str, line: this.line });
-        continue;
+      };
+    },
+
+    /* --- Canal: html --- */
+    html: function (runtime, args) {
+      const container = document.createElement('div');
+      container.setAttribute('data-qps-mount', 'true');
+      container.style.display = 'contents';
+      document.body.appendChild(container);
+
+      if (args && args[0]) {
+        container.innerHTML = String(args[0]);
       }
 
-      // Números y tiempos (500ms, 3s, 01:25)
-      if (/[0-9]/.test(ch)) {
-        let numStr = '';
-        while (this.pos < this.src.length && /[0-9.:]/.test(this.src[this.pos])) {
-          numStr += this.src[this.pos++];
+      return {
+        element: container,
+        set html(markup) {
+          container.innerHTML = String(markup);
+        },
+        set code(markup) {
+          container.innerHTML = String(markup);
+        },
+        append(markup) {
+          container.insertAdjacentHTML('beforeend', String(markup));
+        },
+        clear() {
+          container.innerHTML = '';
         }
-        if (this.src.slice(this.pos, this.pos + 2) === 'ms') {
-          this.pos += 2;
-          tokens.push({ type: TokenType.TIME, value: parseFloat(numStr) / 1000, line: this.line });
-        } else if (this.src[this.pos] === 's') {
-          this.pos++;
-          tokens.push({ type: TokenType.TIME, value: parseFloat(numStr), line: this.line });
-        } else if (numStr.includes(':')) {
-          const p = numStr.split(':').map(Number);
-          const secs = p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
-          tokens.push({ type: TokenType.TIME, value: secs, line: this.line });
-        } else {
-          tokens.push({ type: TokenType.NUMBER, value: parseFloat(numStr), line: this.line });
+      };
+    },
+
+    /* --- Canal: js --- */
+    js: function (runtime, args) {
+      function executeCode(jsCode) {
+        const cleanCode = String(jsCode || '');
+        if (!cleanCode.trim()) return;
+        const runner = new Function('QPS', 'channels', 'vars', cleanCode);
+        runner(runtime.api, runtime.channels, runtime.vars);
+      }
+
+      if (args && args[0]) {
+        runtime.scheduleAfterReady(function () {
+          executeCode(args[0]);
+        });
+      }
+
+      return {
+        set code(jsCode) {
+          runtime.scheduleAfterReady(function () {
+            executeCode(jsCode);
+          });
+        },
+        run: executeCode
+      };
+    },
+
+    /* --- Canal: math (Operaciones matemáticas, DSP, vectores y rangos) --- */
+    math: function (runtime) {
+      const api = {
+        clamp(val, min, max) {
+          return Math.min(Math.max(Number(val), Number(min)), Number(max));
+        },
+        lerp(a, b, t) {
+          return Number(a) + (Number(b) - Number(a)) * Number(t);
+        },
+        map(val, inMin, inMax, outMin, outMax) {
+          return ((Number(val) - Number(inMin)) * (Number(outMax) - Number(outMin))) / (Number(inMax) - Number(inMin) || 1) + Number(outMin);
+        },
+        rms(samples) {
+          if (!samples || !samples.length) return 0;
+          let sum = 0;
+          for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+          return Math.sqrt(sum / samples.length);
+        },
+        peak(samples) {
+          if (!samples || !samples.length) return 0;
+          let maxVal = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const abs = Math.abs(samples[i]);
+            if (abs > maxVal) maxVal = abs;
+          }
+          return maxVal;
+        },
+        dbToGain(db) {
+          return Math.pow(10, Number(db) / 20);
+        },
+        gainToDb(gain) {
+          return 20 * Math.log10(Math.max(1e-6, Number(gain)));
+        },
+        smooth(prev, next, factor) {
+          const f = api.clamp(factor === undefined ? 0.5 : factor, 0, 1);
+          return prev * f + next * (1 - f);
         }
-        continue;
-      }
+      };
+      return api;
+    },
 
-      // Identificadores
-      if (/[a-zA-Z_]/.test(ch)) {
-        let ident = '';
-        while (this.pos < this.src.length && /[a-zA-Z0-9_-]/.test(this.src[this.pos])) {
-          ident += this.src[this.pos++];
+    /* --- Canal: vectorials (Gráficos SVG dinámicos y dibujo en Canvas 2D) --- */
+    vectorials: function (runtime) {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+
+      return {
+        createSVG(width, height, parent) {
+          const svg = document.createElementNS(SVG_NS, 'svg');
+          svg.setAttribute('width', String(width || 300));
+          svg.setAttribute('height', String(height || 150));
+          svg.setAttribute('viewBox', '0 0 ' + (width || 300) + ' ' + (height || 150));
+          if (parent) {
+            const host = typeof parent === 'string' ? document.querySelector(parent) : parent;
+            if (host) host.appendChild(svg);
+          }
+          return svg;
+        },
+
+        shape(svg, tag, attrs) {
+          const el = document.createElementNS(SVG_NS, tag);
+          const map = attrs || {};
+          Object.keys(map).forEach(function (k) {
+            el.setAttribute(k, String(map[k]));
+          });
+          if (svg) svg.appendChild(el);
+          return el;
+        },
+
+        renderBars(svg, values, opts) {
+          if (!svg || !values) return;
+          const options = opts || {};
+          const w = Number(options.width || svg.getAttribute('width') || 300);
+          const h = Number(options.height || svg.getAttribute('height') || 120);
+          const color = options.color || '#e8a33d';
+          const gap = Number(options.gap || 2);
+
+          svg.innerHTML = '';
+          const count = values.length || 1;
+          const barW = Math.max(1, (w / count) - gap);
+
+          for (let i = 0; i < count; i++) {
+            const norm = Math.max(0, Math.min(1, Number(values[i] || 0)));
+            const barH = Math.max(2, norm * h);
+            const rect = document.createElementNS(SVG_NS, 'rect');
+            rect.setAttribute('x', String(i * (barW + gap)));
+            rect.setAttribute('y', String(h - barH));
+            rect.setAttribute('width', String(barW));
+            rect.setAttribute('height', String(barH));
+            rect.setAttribute('fill', color);
+            rect.setAttribute('rx', '2');
+            svg.appendChild(rect);
+          }
+        },
+
+        renderWave(svg, samples, opts) {
+          if (!svg || !samples || !samples.length) return;
+          const options = opts || {};
+          const w = Number(options.width || svg.getAttribute('width') || 300);
+          const h = Number(options.height || svg.getAttribute('height') || 120);
+          const color = options.color || '#e8a33d';
+          const strokeWidth = Number(options.strokeWidth || 2);
+
+          svg.innerHTML = '';
+          const mid = h / 2;
+          const step = w / Math.max(1, samples.length - 1);
+          let d = '';
+
+          for (let i = 0; i < samples.length; i++) {
+            const x = i * step;
+            const y = mid - (Number(samples[i] || 0) * mid * 0.9);
+            d += (i === 0 ? 'M ' : ' L ') + x.toFixed(2) + ' ' + y.toFixed(2);
+          }
+
+          const path = document.createElementNS(SVG_NS, 'path');
+          path.setAttribute('d', d);
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', color);
+          path.setAttribute('stroke-width', String(strokeWidth));
+          path.setAttribute('stroke-linecap', 'round');
+          svg.appendChild(path);
         }
-        if (ident === 'true' || ident === 'false') {
-          tokens.push({ type: TokenType.BOOL, value: ident === 'true', line: this.line });
-        } else {
-          tokens.push({ type: TokenType.IDENT, value: ident, line: this.line });
+      };
+    },
+
+    /* --- Canal: audio (Síntesis, FFT, forma de onda y enlace con math/vectorials) --- */
+    audio: function (runtime) {
+      let audioCtx = null;
+      let analyser = null;
+      let masterGain = null;
+      let freqData = null;
+      let timeData = null;
+      const activeNodes = new Set();
+      const connectedMedia = new WeakSet();
+
+      function ensureContext() {
+        if (!audioCtx) {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new AudioContextClass();
+          masterGain = audioCtx.createGain();
+          analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 2048;
+          analyser.smoothingTimeConstant = 0.82;
+          freqData = new Uint8Array(analyser.frequencyBinCount);
+          timeData = new Uint8Array(analyser.fftSize);
+          masterGain.connect(analyser);
+          analyser.connect(audioCtx.destination);
         }
-        continue;
-      }
-
-      throw new SyntaxError(`[Línea ${this.line}] Carácter inesperado: '${ch}'`);
-    }
-
-    tokens.push({ type: TokenType.EOF, value: null, line: this.line });
-    return tokens;
-  }
-}
-
-class Parser {
-  constructor(tokens) {
-    this.tokens = tokens;
-    this.pos = 0;
-  }
-
-  peek(offset = 0) {
-    return this.tokens[this.pos + offset] || { type: TokenType.EOF };
-  }
-
-  consume(type, msg) {
-    const tok = this.peek();
-    if (type && tok.type !== type) {
-      throw new SyntaxError(`[Línea ${tok.line}] ${msg || `Se esperaba ${type}, llegó ${tok.type}`}`);
-    }
-    this.pos++;
-    return tok;
-  }
-
-  skipSemis() {
-    while (this.peek().type === TokenType.SEMI) this.pos++;
-  }
-
-  parseProgram() {
-    const body = [];
-    this.skipSemis();
-    while (this.peek().type !== TokenType.EOF) {
-      body.push(this.parseStatement());
-      this.skipSemis();
-    }
-    return { type: 'Program', body };
-  }
-
-  parseBlock() {
-    this.consume(TokenType.LBRACE, "Se esperaba '{'");
-    const body = [];
-    this.skipSemis();
-    while (this.peek().type !== TokenType.RBRACE && this.peek().type !== TokenType.EOF) {
-      body.push(this.parseStatement());
-      this.skipSemis();
-    }
-    this.consume(TokenType.RBRACE, "Se esperaba '}'");
-    return body;
-  }
-
-  parseStatement() {
-    const tok = this.peek();
-
-    // (call:tipo ["src"] [as alias])
-    if (tok.type === TokenType.LPAREN && this.peek(1).value === 'call') {
-      return this.parseCallExpression();
-    }
-
-    // ready for <estado>
-    if (tok.type === TokenType.IDENT && tok.value === 'ready') {
-      this.consume();
-      if (this.peek().value === 'for') this.consume();
-      const state = this.consume(TokenType.IDENT, "Se esperaba estado después de 'ready for'").value;
-      return { type: 'ReadyStmt', state, line: tok.line };
-    }
-
-    // select <canal>
-    if (tok.type === TokenType.IDENT && tok.value === 'select') {
-      this.consume();
-      const target = this.consume(TokenType.IDENT, "Se esperaba nombre de canal").value;
-      return { type: 'SelectStmt', target, line: tok.line };
-    }
-
-    // wait <tiempo>
-    if (tok.type === TokenType.IDENT && tok.value === 'wait') {
-      this.consume();
-      const duration = this.parseExpression();
-      return { type: 'WaitStmt', duration, line: tok.line };
-    }
-
-    // let <var> = <expr>
-    if (tok.type === TokenType.IDENT && tok.value === 'let') {
-      this.consume();
-      const name = this.consume(TokenType.IDENT, "Se esperaba nombre de variable").value;
-      this.consume(TokenType.EQUALS, "Se esperaba '='");
-      const value = this.parseExpression();
-      return { type: 'VarDecl', name, value, line: tok.line };
-    }
-
-    // on <canal>.<evento> { ... }
-    if (tok.type === TokenType.IDENT && tok.value === 'on') {
-      this.consume();
-      const target = this.consume(TokenType.IDENT, "Se esperaba canal en 'on'").value;
-      this.consume(TokenType.DOT, "Se esperaba '.'");
-      const event = this.consume(TokenType.IDENT, "Se esperaba evento").value;
-      const body = this.parseBlock();
-      return { type: 'EventListener', target, event, body, line: tok.line };
-    }
-
-    // bind("#selector", "click") { ... }
-    if (tok.type === TokenType.IDENT && tok.value === 'bind') {
-      this.consume();
-      this.consume(TokenType.LPAREN, "Se esperaba '('");
-      const selector = this.parseExpression();
-      this.consume(TokenType.COMMA, "Se esperaba ','");
-      const event = this.parseExpression();
-      this.consume(TokenType.RPAREN, "Se esperaba ')'");
-      const body = this.parseBlock();
-      return { type: 'DomBindStmt', selector, event, body, line: tok.line };
-    }
-
-    // if <cond> { ... } [else { ... }]
-    if (tok.type === TokenType.IDENT && tok.value === 'if') {
-      this.consume();
-      const test = this.parseExpression();
-      const consequent = this.parseBlock();
-      let alternate = null;
-      if (this.peek().value === 'else') {
-        this.consume();
-        alternate = this.parseBlock();
-      }
-      return { type: 'IfStmt', test, consequent, alternate, line: tok.line };
-    }
-
-    // repeat <veces> { ... }
-    if (tok.type === TokenType.IDENT && tok.value === 'repeat') {
-      this.consume();
-      const count = this.parseExpression();
-      const body = this.parseBlock();
-      return { type: 'RepeatStmt', count, body, line: tok.line };
-    }
-
-    // canal.prop = expr  O  canal.metodo(args)
-    if (tok.type === TokenType.IDENT && this.peek(1).type === TokenType.DOT) {
-      const target = this.consume().value;
-      this.consume(TokenType.DOT);
-      const prop = this.consume(TokenType.IDENT, "Se esperaba propiedad o método").value;
-
-      if (this.peek().type === TokenType.EQUALS) {
-        this.consume();
-        const value = this.parseExpression();
-        return { type: 'PropAssign', target, prop, value, line: tok.line };
-      }
-      if (this.peek().type === TokenType.LPAREN) {
-        const args = this.parseArgList();
-        return { type: 'MethodCall', target, method: prop, args, line: tok.line };
-      }
-    }
-
-    // Asignación simple o llamada a función nativa
-    if (tok.type === TokenType.IDENT) {
-      if (this.peek(1).type === TokenType.EQUALS) {
-        const name = this.consume().value;
-        this.consume();
-        const value = this.parseExpression();
-        return { type: 'AssignStmt', name, value, line: tok.line };
-      }
-      if (this.peek(1).type === TokenType.LPAREN) {
-        const name = this.consume().value;
-        const args = this.parseArgList();
-        return { type: 'FuncCall', name, args, line: tok.line };
-      }
-    }
-
-    throw new SyntaxError(`[Línea ${tok.line}] Sentencia no reconocida cerca de '${tok.value}'`);
-  }
-
-  parseCallExpression() {
-    const start = this.consume(TokenType.LPAREN);
-    this.consume(TokenType.IDENT); // call
-    this.consume(TokenType.COLON, "Se esperaba ':' en (call:tipo)");
-    const callType = this.consume(
-      TokenType.IDENT,
-      "Se esperaba tipo (video, audio, image, html, css, cdn, js, favicon, wasm, vectorials, other, api, math)"
-    ).value;
-
-    let src = null;
-    if (
-      this.peek().type === TokenType.STRING ||
-      (this.peek().type === TokenType.IDENT && this.peek().value !== 'as')
-    ) {
-      src = this.parsePrimary();
-    }
-
-    let alias = callType;
-    if (this.peek().type === TokenType.IDENT && this.peek().value === 'as') {
-      this.consume();
-      alias = this.consume(TokenType.IDENT, "Se esperaba alias después de 'as'").value;
-    }
-
-    this.consume(TokenType.RPAREN, "Se esperaba ')' cerrando (call:...)");
-    return { type: 'CallNode', callType, src, alias, line: start.line };
-  }
-
-  parseArgList() {
-    this.consume(TokenType.LPAREN);
-    const args = [];
-    if (this.peek().type !== TokenType.RPAREN) {
-      args.push(this.parseExpression());
-      while (this.peek().type === TokenType.COMMA) {
-        this.consume();
-        args.push(this.parseExpression());
-      }
-    }
-    this.consume(TokenType.RPAREN, "Se esperaba ')'");
-    return args;
-  }
-
-  parseExpression() {
-    return this.parseAdditive();
-  }
-
-  parseAdditive() {
-    let left = this.parseMultiplicative();
-    while (this.peek().type === TokenType.OP && ['+', '-', '==', '!=', '<', '>', '<=', '>='].includes(this.peek().value)) {
-      const op = this.consume().value;
-      const right = this.parseMultiplicative();
-      left = { type: 'BinaryExpr', op, left, right };
-    }
-    return left;
-  }
-
-  parseMultiplicative() {
-    let left = this.parsePrimary();
-    while (this.peek().type === TokenType.OP && ['*', '/', '%', '**'].includes(this.peek().value)) {
-      const op = this.consume().value;
-      const right = this.parsePrimary();
-      left = { type: 'BinaryExpr', op, left, right };
-    }
-    return left;
-  }
-
-  parsePrimary() {
-    const tok = this.peek();
-
-    // Expresiones entre paréntesis (a + b)
-    if (tok.type === TokenType.LPAREN) {
-      this.consume();
-      const expr = this.parseExpression();
-      this.consume(TokenType.RPAREN, "Se esperaba ')'");
-      return expr;
-    }
-
-    if (
-      tok.type === TokenType.NUMBER || tok.type === TokenType.TIME ||
-      tok.type === TokenType.STRING || tok.type === TokenType.BOOL
-    ) {
-      this.consume();
-      return { type: 'Literal', value: tok.value };
-    }
-
-    if (tok.type === TokenType.IDENT) {
-      const name = this.consume().value;
-      if (this.peek().type === TokenType.DOT) {
-        this.consume();
-        const prop = this.consume(TokenType.IDENT).value;
-        if (this.peek().type === TokenType.LPAREN) {
-          const args = this.parseArgList();
-          return { type: 'MemberCallExpr', object: name, method: prop, args };
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(function () {});
         }
-        return { type: 'MemberExpr', object: name, prop };
-      }
-      if (this.peek().type === TokenType.LPAREN) {
-        const args = this.parseArgList();
-        return { type: 'FuncExpr', name, args };
-      }
-      return { type: 'Identifier', name };
-    }
-
-    throw new SyntaxError(`[Línea ${tok.line}] Expresión inesperada: '${tok.value}'`);
-  }
-}
-
-class QPSRuntime {
-  constructor(options = {}) {
-    this.channels = new Map();
-    this.vars = new Map();
-    this.selected = null;
-    this.readyState = 'idle';
-    this.logger = options.logger || console.log;
-    this.container = options.container || (typeof document !== 'undefined' ? document.body : null);
-    this.audioCtx = null;
-    this.pendingLoads = [];
-    this.languageRunners = new Map();
-  }
-
-  log(tag, msg) {
-    this.logger(`[QPS:${tag}] ${msg}`);
-  }
-
-  registerLanguage(langName, runnerFn) {
-    this.languageRunners.set(langName.toLowerCase(), runnerFn);
-  }
-
-  async loadFile(url) {
-    this.log('FILE', `Cargando script: ${url}`);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`No se pudo cargar el archivo .qps (${res.status}): ${url}`);
-    const code = await res.text();
-    return await this.execute(code);
-  }
-
-  async execute(sourceCode) {
-    const tokens = new Lexer(sourceCode).tokenize();
-    const ast = new Parser(tokens).parseProgram();
-    for (const node of ast.body) {
-      await this.evalNode(node);
-    }
-    return this;
-  }
-
-  async evalNode(node) {
-    switch (node.type) {
-      case 'CallNode': {
-        const src = node.src ? await this.evalExpr(node.src) : null;
-        const multiTypes = ['cdn', 'js', 'wasm', 'other', 'api', 'vectorials', 'math'];
-        const key = (multiTypes.includes(node.callType) && node.alias === node.callType && this.channels.has(node.callType))
-          ? `${node.callType}_${this.channels.size + 1}`
-          : node.alias;
-
-        const ch = this.createChannel(key, node.callType, src);
-        this.channels.set(key, ch);
-        this.selected = key;
-        this.log('CALL', `(${node.callType}) -> canal '${key}' | selected = '${this.selected}'`);
-        return ch;
+        return audioCtx;
       }
 
-      case 'ReadyStmt': {
-        this.readyState = node.state;
-        this.log('STATE', `ready for ${node.state}`);
-        if (this.pendingLoads.length) {
-          await Promise.all(this.pendingLoads);
-          this.pendingLoads = [];
+      const api = {
+        get context() {
+          return ensureContext();
+        },
+
+        connectSource(mediaOrNode) {
+          const ctx = ensureContext();
+          let src = mediaOrNode;
+          if (mediaOrNode instanceof HTMLMediaElement) {
+            if (connectedMedia.has(mediaOrNode)) return null;
+            src = ctx.createMediaElementSource(mediaOrNode);
+            connectedMedia.add(mediaOrNode);
+          }
+          if (src && typeof src.connect === 'function') {
+            src.connect(masterGain);
+          }
+          return src;
+        },
+
+        getDestinationNode() {
+          ensureContext();
+          return masterGain;
+        },
+
+        tone(opts) {
+          const options = opts || {};
+          const ctx = ensureContext();
+          const now = ctx.currentTime;
+          const duration = Number(options.duration || 0.35);
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+
+          osc.type = options.type || 'sine';
+          osc.frequency.setValueAtTime(Number(options.freq || 440), now);
+          if (options.endFreq) {
+            osc.frequency.exponentialRampToValueAtTime(Number(options.endFreq), now + duration);
+          }
+
+          const peak = Number(options.gain || 0.25);
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak), now + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+          osc.connect(gain);
+          gain.connect(masterGain);
+
+          activeNodes.add(osc);
+          osc.onended = function () {
+            activeNodes.delete(osc);
+          };
+
+          osc.start(now);
+          osc.stop(now + duration + 0.02);
+          return osc;
+        },
+
+        getFFT(bins) {
+          if (!analyser || !freqData) return [];
+          analyser.getByteFrequencyData(freqData);
+          const targetCount = Number(bins || 64);
+          const out = [];
+          const step = Math.max(1, Math.floor(freqData.length / targetCount));
+          for (let i = 0; i < targetCount; i++) {
+            const idx = Math.min(freqData.length - 1, i * step);
+            out.push(freqData[idx] / 255);
+          }
+          runtime.vars['audio.fft'] = out;
+          return out;
+        },
+
+        getWaveform(samples) {
+          if (!analyser || !timeData) return [];
+          analyser.getByteTimeDomainData(timeData);
+          const count = Number(samples || 128);
+          const out = [];
+          const step = Math.max(1, Math.floor(timeData.length / count));
+          for (let i = 0; i < count; i++) {
+            const idx = Math.min(timeData.length - 1, i * step);
+            out.push((timeData[idx] - 128) / 128);
+          }
+          runtime.vars['audio.waveform'] = out;
+          return out;
+        },
+
+        pipeToMath(transformFn) {
+          const samples = api.getWaveform(128);
+          const mathCh = runtime.channels.math || ChannelFactories.math(runtime);
+          const fn = typeof transformFn === 'function'
+            ? transformFn
+            : function (vals) {
+                return {
+                  rms: mathCh.rms(vals),
+                  peak: mathCh.peak(vals),
+                  samples: vals
+                };
+              };
+          const result = fn(samples, mathCh);
+          runtime.vars['audio.math'] = result;
+          return result;
+        },
+
+        drawSpectrum(target, opts) {
+          const options = opts || {};
+          const bins = api.getFFT(Number(options.bars || 48));
+          const color = options.color || '#e8a33d';
+          const width = Number(options.width || 320);
+          const height = Number(options.height || 80);
+
+          const el = typeof target === 'string' ? document.querySelector(target) : target;
+          if (!el) return bins;
+
+          if (el.tagName === 'CANVAS') {
+            const g = el.getContext('2d');
+            el.width = width;
+            el.height = height;
+            g.clearRect(0, 0, width, height);
+            const barW = width / Math.max(1, bins.length);
+            g.fillStyle = color;
+            for (let i = 0; i < bins.length; i++) {
+              const h = Math.max(2, bins[i] * height);
+              g.fillRect(i * barW + 1, height - h, Math.max(1, barW - 2), h);
+            }
+            return bins;
+          }
+
+          if (el.namespaceURI === 'http://www.w3.org/2000/svg') {
+            const vecCh = runtime.channels.vectorials || ChannelFactories.vectorials(runtime);
+            vecCh.renderBars(el, bins, { width: width, height: height, color: color });
+            return bins;
+          }
+
+          return bins;
+        },
+
+        setMasterGain(val) {
+          ensureContext();
+          masterGain.gain.value = Number(val);
+        },
+
+        stopAll() {
+          activeNodes.forEach(function (node) {
+            try { node.stop(); } catch (_) {}
+          });
+          activeNodes.clear();
         }
-        return;
+      };
+
+      return api;
+    },
+
+    /* --- Canal: storage (Persistencia local clave-valor e IndexedDB) --- */
+    storage: function (runtime, args) {
+      const prefix = (args && args[0]) ? String(args[0]) : 'qps_store';
+      const ns = prefix + ':';
+      const DB_NAME = 'QMediaScriptStorageDB_v32';
+      const STORE_NAME = 'blobs';
+
+      function openDB() {
+        return new Promise(function (resolve, reject) {
+          if (!window.indexedDB) return reject(new Error('[QPS:Storage] IndexedDB no disponible'));
+          const req = window.indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = function (e) {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME);
+            }
+          };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { reject(req.error); };
+        });
       }
 
-      case 'SelectStmt': {
-        if (!this.channels.has(node.target)) {
-          throw new Error(`[Línea ${node.line}] Canal '${node.target}' no existe`);
-        }
-        this.selected = node.target;
-        this.log('SELECT', `selected = '${this.selected}'`);
-        return;
-      }
+      return {
+        set(key, value) {
+          try {
+            window.localStorage.setItem(ns + key, JSON.stringify(value));
+            return true;
+          } catch (_) {
+            return false;
+          }
+        },
 
-      case 'WaitStmt': {
-        const sec = await this.evalExpr(node.duration);
-        await new Promise(r => setTimeout(r, sec * 1000));
-        return;
-      }
+        get(key, fallback) {
+          try {
+            const raw = window.localStorage.getItem(ns + key);
+            if (raw === null) return fallback !== undefined ? fallback : null;
+            return JSON.parse(raw);
+          } catch (_) {
+            return fallback !== undefined ? fallback : null;
+          }
+        },
 
-      case 'VarDecl':
-      case 'AssignStmt': {
-        const val = await this.evalExpr(node.value);
-        if (node.name === 'selected') this.selected = val;
-        else this.vars.set(node.name, val);
-        return val;
-      }
+        remove(key) {
+          try { window.localStorage.removeItem(ns + key); } catch (_) {}
+        },
 
-      case 'PropAssign': {
-        const ch = this.getChannel(node.target, node.line);
-        if (node.prop === 'ps' && node.value.type === 'FuncExpr') {
-          const action = node.value.name;
-          const args = [];
-          for (const a of node.value.args) args.push(await this.evalExpr(a));
-          return await this.runChannelCommand(ch, action, args);
-        }
-        const val = await this.evalExpr(node.value);
-        await this.setChannelProp(ch, node.prop, val);
-        return val;
-      }
+        clearNamespace() {
+          try {
+            const toDelete = [];
+            for (let i = 0; i < window.localStorage.length; i++) {
+              const k = window.localStorage.key(i);
+              if (k && k.indexOf(ns) === 0) toDelete.push(k);
+            }
+            toDelete.forEach(function (k) { window.localStorage.removeItem(k); });
+          } catch (_) {}
+        },
 
-      case 'MethodCall': {
-        const ch = this.getChannel(node.target, node.line);
-        const args = [];
-        for (const a of node.args) args.push(await this.evalExpr(a));
-        return await this.runChannelCommand(ch, node.method, args);
-      }
+        async putBinary(key, data) {
+          const db = await openDB();
+          return new Promise(function (resolve, reject) {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).put(data, ns + key);
+            tx.oncomplete = function () { resolve(true); };
+            tx.onerror = function () { reject(tx.error); };
+          });
+        },
 
-      case 'FuncCall': {
-        const args = [];
-        for (const a of node.args) args.push(await this.evalExpr(a));
-        return await this.callBuiltin(node.name, args, node.line);
-      }
+        async getBinary(key) {
+          const db = await openDB();
+          return new Promise(function (resolve, reject) {
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const req = tx.objectStore(STORE_NAME).get(ns + key);
+            req.onsuccess = function () { resolve(req.result || null); };
+            req.onerror = function () { reject(req.error); };
+          });
+        },
 
-      case 'EventListener': {
-        const ch = this.getChannel(node.target, node.line);
-        if (ch.element) {
-          ch.element.addEventListener(node.event, async () => {
-            for (const stmt of node.body) await this.evalNode(stmt);
+        async deleteBinary(key) {
+          const db = await openDB();
+          return new Promise(function (resolve, reject) {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).delete(ns + key);
+            tx.oncomplete = function () { resolve(true); };
+            tx.onerror = function () { reject(tx.error); };
           });
         }
-        this.log('EVENT', `Escuchando '${node.target}.${node.event}'`);
-        return;
-      }
+      };
+    },
 
-      case 'DomBindStmt': {
-        const selector = await this.evalExpr(node.selector);
-        const event = await this.evalExpr(node.event);
-        if (typeof document !== 'undefined') {
-          const targets = (this.container || document).querySelectorAll(selector);
-          targets.forEach(el => {
-            el.addEventListener(event, async () => {
-              for (const stmt of node.body) await this.evalNode(stmt);
-            });
-          });
-          this.log('BIND', `Conectado '${selector}' al evento '${event}' (${targets.length} elementos)`);
+    /* --- Canal: net (HTTP fetch y WebSockets en tiempo real) --- */
+    net: function () {
+      return {
+        async fetchJSON(url, init) {
+          const res = await window.fetch(url, init);
+          if (!res.ok) throw new Error('[QPS:Net] HTTP ' + res.status);
+          return res.json();
+        },
+
+        async fetchText(url, init) {
+          const res = await window.fetch(url, init);
+          if (!res.ok) throw new Error('[QPS:Net] HTTP ' + res.status);
+          return res.text();
+        },
+
+        async fetchBlob(url, init) {
+          const res = await window.fetch(url, init);
+          if (!res.ok) throw new Error('[QPS:Net] HTTP ' + res.status);
+          return res.blob();
+        },
+
+        socket(url, handlers) {
+          const h = handlers || {};
+          const ws = new window.WebSocket(url);
+          ws.addEventListener('open', function (ev) { if (h.onOpen) h.onOpen(ev, ws); });
+          ws.addEventListener('message', function (ev) { if (h.onMessage) h.onMessage(ev.data, ws); });
+          ws.addEventListener('close', function (ev) { if (h.onClose) h.onClose(ev, ws); });
+          ws.addEventListener('error', function (ev) { if (h.onError) h.onError(ev, ws); });
+          return {
+            raw: ws,
+            send(payload) {
+              if (ws.readyState === window.WebSocket.OPEN) {
+                ws.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
+              }
+            },
+            close() {
+              ws.close();
+            }
+          };
         }
-        return;
-      }
+      };
+    },
 
-      case 'IfStmt': {
-        const cond = await this.evalExpr(node.test);
-        const branch = cond ? node.consequent : node.alternate;
-        if (branch) {
-          for (const stmt of branch) await this.evalNode(stmt);
-        }
-        return;
-      }
+    /* --- Canal: stream (Tuberías de datos en vivo y enlace multimedia) --- */
+    stream: function (runtime) {
+      const pipes = [];
+      const subscribers = [];
 
-      case 'RepeatStmt': {
-        const count = await this.evalExpr(node.count);
-        for (let i = 0; i < count; i++) {
-          for (const stmt of node.body) await this.evalNode(stmt);
-        }
-        return;
-      }
-    }
-  }
+      const api = {
+        pipe(fn) {
+          if (typeof fn === 'function') pipes.push(fn);
+          return api;
+        },
 
-  async evalExpr(expr) {
-    switch (expr.type) {
-      case 'Literal':
-        return expr.value;
+        subscribe(fn) {
+          if (typeof fn === 'function') subscribers.push(fn);
+          return api;
+        },
 
-      case 'Identifier':
-        if (expr.name === 'selected') return this.selected;
-        if (this.vars.has(expr.name)) return this.vars.get(expr.name);
-        if (this.channels.has(expr.name)) return expr.name;
-        return expr.name;
+        clearPipes() {
+          pipes.length = 0;
+        },
 
-      case 'MemberExpr': {
-        const ch = this.getChannel(expr.object);
-        if (expr.prop === 'time' && ch.element) return ch.element.currentTime || 0;
-        if (expr.prop === 'duration' && ch.element) return ch.element.duration || 0;
-        return ch.props[expr.prop];
-      }
-
-      case 'MemberCallExpr': {
-        const ch = this.getChannel(expr.object);
-        const args = [];
-        for (const a of expr.args) args.push(await this.evalExpr(a));
-        return await this.runChannelCommand(ch, expr.method, args);
-      }
-
-      case 'FuncExpr': {
-        const args = [];
-        for (const a of expr.args) args.push(await this.evalExpr(a));
-        return await this.callBuiltin(expr.name, args);
-      }
-
-      case 'BinaryExpr': {
-        const l = await this.evalExpr(expr.left);
-        const r = await this.evalExpr(expr.right);
-        switch (expr.op) {
-          case '+': return l + r;
-          case '-': return l - r;
-          case '*': return l * r;
-          case '/': return l / r;
-          case '%': return l % r;
-          case '**': return l ** r;
-          case '==': return l === r;
-          case '!=': return l !== r;
-          case '<': return l < r;
-          case '>': return l > r;
-          case '<=': return l <= r;
-          case '>=': return l >= r;
-        }
-      }
-    }
-  }
-
-  async callBuiltin(name, args, line = '?') {
-    switch (name) {
-      case 'print':
-        this.log('OUT', args.map(v => typeof v === 'object' ? JSON.stringify(v) : v).join(' '));
-        return args[0];
-
-      case 'alert':
-        if (typeof alert !== 'undefined') alert(args.join(' '));
-        return;
-
-      case 'json': {
-        let obj = typeof args[0] === 'string' ? JSON.parse(args[0]) : args[0];
-        if (args[1]) {
-          for (const key of String(args[1]).split('.')) {
-            obj = obj?.[key];
+        push(chunk) {
+          let current = chunk;
+          for (let i = 0; i < pipes.length; i++) {
+            current = pipes[i](current);
+            if (current === undefined || current === null) return null;
           }
+          runtime.vars['stream.last'] = current;
+          for (let j = 0; j < subscribers.length; j++) {
+            subscribers[j](current);
+          }
+          return current;
+        },
+
+        attachMedia(qplayInstance, source) {
+          if (!qplayInstance || typeof qplayInstance.loadPlaylist !== 'function') return null;
+          const list = Array.isArray(source) ? source : [source];
+          return qplayInstance.loadPlaylist(list, 0);
         }
-        return obj;
-      }
+      };
 
-      case 'random': {
-        const min = args[0] ?? 0;
-        const max = args[1] ?? 100;
-        return Math.floor(Math.random() * (max - min + 1)) + min;
-      }
+      return api;
+    },
 
-      case 'time': {
-        const ch = this.getChannel(args[0] || this.selected, line);
-        return ch.element ? ch.element.currentTime : 0;
-      }
+    /* --- Canal: input (Teclado, ratón, gestos táctiles y gamepads) --- */
+    input: function (runtime, args) {
+      const selector = args && args[0] ? String(args[0]) : null;
+      const targetEl = selector ? document.querySelector(selector) : null;
+      const root = targetEl || window;
+      const touchRoot = targetEl || document;
 
-      case 'snapshot': {
-        const ch = this.getChannel(args[0] || this.selected, line);
-        if (ch.element && ch.mediaType === 'video') {
-          const canvas = document.createElement('canvas');
-          canvas.width = ch.element.videoWidth || 640;
-          canvas.height = ch.element.videoHeight || 360;
-          canvas.getContext('2d').drawImage(ch.element, 0, 0);
-          return canvas.toDataURL('image/png');
+      const keysDown = new Set();
+      const keyListeners = new Map();
+      const gestureListeners = [];
+
+      root.addEventListener('keydown', function (e) {
+        const code = e.code || e.key;
+        keysDown.add(code);
+        const list = keyListeners.get(code) || [];
+        for (let i = 0; i < list.length; i++) list[i](e);
+      });
+
+      root.addEventListener('keyup', function (e) {
+        keysDown.delete(e.code || e.key);
+      });
+
+      let touchStartX = 0;
+      let touchStartY = 0;
+      let touchStartTime = 0;
+
+      touchRoot.addEventListener('touchstart', function (e) {
+        if (!e.touches || !e.touches.length) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+      }, { passive: true });
+
+      touchRoot.addEventListener('touchend', function (e) {
+        if (!e.changedTouches || !e.changedTouches.length) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        const dt = Date.now() - touchStartTime;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+
+        let gesture = null;
+        if (absX < 12 && absY < 12 && dt < 260) {
+          gesture = { type: 'tap', x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+        } else if (absX > 45 && absX > absY) {
+          gesture = { type: dx > 0 ? 'swipe-right' : 'swipe-left', dx: dx, dy: dy };
+        } else if (absY > 45 && absY > absX) {
+          gesture = { type: dy > 0 ? 'swipe-down' : 'swipe-up', dx: dx, dy: dy };
+        }
+
+        if (gesture) {
+          for (let i = 0; i < gestureListeners.length; i++) gestureListeners[i](gesture, e);
+        }
+      }, { passive: true });
+
+      return {
+        onKey(code, cb) {
+          if (!keyListeners.has(code)) keyListeners.set(code, []);
+          keyListeners.get(code).push(cb);
+        },
+
+        isDown(code) {
+          return keysDown.has(code);
+        },
+
+        onGesture(cb) {
+          if (typeof cb === 'function') gestureListeners.push(cb);
+        },
+
+        getGamepad(index) {
+          const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+          const pad = pads[Number(index || 0)];
+          if (!pad) return null;
+          return {
+            id: pad.id,
+            axes: Array.prototype.slice.call(pad.axes),
+            buttons: pad.buttons.map(function (b) {
+              return { pressed: b.pressed, value: b.value };
+            })
+          };
+        }
+      };
+    },
+
+    /* --- Canal: recording (Grabación de flujos, elementos y canvas) --- */
+    recording: function () {
+      let recorder = null;
+      let chunks = [];
+      let activeStream = null;
+      let isRecording = false;
+
+      function pickMimeType(hasVideo) {
+        const candidates = hasVideo
+          ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+          : ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+        if (!window.MediaRecorder || !window.MediaRecorder.isTypeSupported) return '';
+        for (let i = 0; i < candidates.length; i++) {
+          if (window.MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
         }
         return '';
       }
 
-      case 'fade': {
-        const ch = this.getChannel(args[0], line);
-        const targetVol = args[1] ?? 0;
-        const dur = (args[2] ?? 1) * 1000;
-        const startVol = ch.props.volume ?? 100;
-        const steps = 20;
-        const stepTime = dur / steps;
-        for (let i = 1; i <= steps; i++) {
-          const current = startVol + ((targetVol - startVol) * (i / steps));
-          await this.setChannelProp(ch, 'volume', Math.round(current));
-          await new Promise(r => setTimeout(r, stepTime));
+      return {
+        startFromStream(mediaStream, opts) {
+          const options = opts || {};
+          if (!mediaStream) throw new Error('[QPS:Recording] No hay MediaStream disponible.');
+          if (isRecording) return false;
+
+          chunks = [];
+          activeStream = mediaStream;
+          const hasVideo = mediaStream.getVideoTracks().length > 0;
+          const mimeType = options.mimeType || pickMimeType(hasVideo);
+
+          recorder = mimeType
+            ? new window.MediaRecorder(mediaStream, { mimeType: mimeType })
+            : new window.MediaRecorder(mediaStream);
+
+          recorder.ondataavailable = function (ev) {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+          };
+
+          recorder.start(Number(options.timeslice || 250));
+          isRecording = true;
+          return true;
+        },
+
+        startFromElement(el, extraAudioStream) {
+          const target = typeof el === 'string' ? document.querySelector(el) : el;
+          if (!target) throw new Error('[QPS:Recording] Elemento no encontrado.');
+
+          const stream = typeof target.captureStream === 'function'
+            ? target.captureStream()
+            : (typeof target.mozCaptureStream === 'function' ? target.mozCaptureStream() : null);
+
+          if (!stream) throw new Error('[QPS:Recording] captureStream no soportado en este elemento.');
+
+          if (extraAudioStream && extraAudioStream.getAudioTracks) {
+            extraAudioStream.getAudioTracks().forEach(function (t) {
+              stream.addTrack(t);
+            });
+          }
+          return this.startFromStream(stream);
+        },
+
+        stop() {
+          return new Promise(function (resolve, reject) {
+            if (!recorder || !isRecording) {
+              return reject(new Error('[QPS:Recording] No hay grabación activa.'));
+            }
+            recorder.onstop = function () {
+              const type = recorder.mimeType || 'video/webm';
+              const blob = new Blob(chunks, { type: type });
+              chunks = [];
+              isRecording = false;
+              recorder = null;
+              resolve(blob);
+            };
+            recorder.onerror = function (err) {
+              isRecording = false;
+              reject(err);
+            };
+            recorder.stop();
+          });
+        },
+
+        downloadBlob(blob, filename) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename || 'qps-recording.webm';
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+        },
+
+        status() {
+          return {
+            recording: isRecording,
+            hasStream: Boolean(activeStream)
+          };
         }
-        return;
-      }
-
-      case 'play':
-      case 'pause':
-      case 'stop':
-        return { __action: name, args };
-
-      default:
-        throw new Error(`[Línea ${line}] Función nativa desconocida: '${name}'`);
+      };
     }
-  }
+  };
 
-  getChannel(name, line = '?') {
-    const ch = this.channels.get(name);
-    if (!ch) throw new Error(`[Línea ${line}] Canal '${name}' no ha sido invocado con (call:...)`);
-    return ch;
-  }
+  /* ==========================================================================
+     4. RUNTIME E INTÉRPRETE DE EJECUCIÓN (QPSRuntime)
+     ========================================================================== */
+  class QPSRuntime {
+    constructor() {
+      this.version = QPS_VERSION;
+      this.channels = {};
+      this.vars = {};
+      this.loadedScripts = new Set();
+      this.pendingPromises = [];
+      this.postReadyQueue = [];
+      this.isReady = false;
 
-  createChannel(alias, callType, src) {
-    const channel = {
-      alias,
-      mediaType: callType,
-      src,
-      element: null,
-      gainNode: null,
-      wasmExports: null,
-      props: {
-        ps: 'stopped',
-        volume: 100,
-        speed: 1,
-        loop: false,
-        muted: false,
-        seek: 0,
-        html: '',
-        code: '',
-        method: 'GET',
-        headers: '{}',
-        body: null,
-        data: null,
-        status: 0,
-        lang: src || 'plaintext',
-        expr: '',
-        result: 0,
-        ans: 0,
-        pi: Math.PI,
-        e: Math.E
-      }
-    };
-
-    if (callType === 'math' && src) {
-      channel.props.expr = String(src);
-      const val = this.evaluateMathExpr(channel, String(src));
-      channel.props.result = val;
-      channel.props.ans = val;
-      return channel;
+      const self = this;
+      this.api = {
+        version: QPS_VERSION,
+        getChannel: function (name) {
+          return self.channels[name] || null;
+        },
+        use: function (name, args) {
+          const factory = ChannelFactories[name];
+          if (!factory) throw new Error('[QPS] Canal desconocido: ' + name);
+          if (!self.channels[name]) {
+            self.channels[name] = factory(self, args || []);
+          }
+          return self.channels[name];
+        },
+        setVar: function (k, v) {
+          self.vars[k] = v;
+        },
+        getVar: function (k) {
+          return self.vars[k];
+        }
+      };
     }
 
-    if (typeof document === 'undefined' && !['wasm', 'api', 'js', 'other', 'math'].includes(callType)) {
-      return channel;
-    }
-
-    if (['video', 'audio', 'image'].includes(callType)) {
-      const tag = callType === 'image' ? 'img' : callType;
-      const el = document.createElement(tag);
-      el.dataset.qpsChannel = alias;
-      if (callType === 'video') el.controls = true;
-      if (src) {
-        el.src = src;
-        this.pendingLoads.push(new Promise(res => {
-          el.addEventListener('loadedmetadata', res, { once: true });
-          el.addEventListener('load', res, { once: true });
-          el.addEventListener('error', res, { once: true });
-        }));
-      }
-      if (this.container) this.container.appendChild(el);
-      channel.element = el;
-    } else if (callType === 'html') {
-      const div = document.createElement('div');
-      div.dataset.qpsUi = alias;
-      if (src) div.innerHTML = src;
-      if (this.container) this.container.appendChild(div);
-      channel.element = div;
-    } else if (callType === 'css') {
-      const style = document.createElement('style');
-      style.dataset.qpsStyle = alias;
-      if (src) style.textContent = src;
-      document.head.appendChild(style);
-      channel.element = style;
-    } else if (callType === 'cdn' && src) {
-      const isCss = src.split('?')[0].endsWith('.css');
-      const el = document.createElement(isCss ? 'link' : 'script');
-      if (isCss) {
-        el.rel = 'stylesheet';
-        el.href = src;
+    scheduleAfterReady(fn) {
+      if (this.isReady) {
+        fn();
       } else {
-        el.src = src;
+        this.postReadyQueue.push(fn);
       }
-      this.pendingLoads.push(new Promise(res => {
-        el.onload = res;
-        el.onerror = res;
-      }));
-      document.head.appendChild(el);
-      channel.element = el;
-    } else if (callType === 'js') {
-      if (src) {
-        channel.props.code = src;
-        this.executeJS(channel, src);
-      }
-    } else if (callType === 'favicon') {
-      let link = document.querySelector("link[rel~='icon']");
-      if (!link) {
-        link = document.createElement('link');
-        link.rel = 'icon';
-        document.head.appendChild(link);
-      }
-      if (src) {
-        link.href = src;
-        channel.props.src = src;
-      }
-      channel.element = link;
-    } else if (callType === 'wasm') {
-      if (src) {
-        this.pendingLoads.push(this.loadWasmModule(channel, src));
-      }
-    } else if (callType === 'vectorials') {
-      const wrapper = document.createElement('div');
-      wrapper.dataset.qpsVectorial = alias;
-      if (src) {
-        if (src.trim().startsWith('<svg')) wrapper.innerHTML = src;
-        else wrapper.innerHTML = `<img src="${src}" alt="${alias}" />`;
-      }
-      if (this.container) this.container.appendChild(wrapper);
-      channel.element = wrapper;
-    } else if (callType === 'other') {
-      channel.props.lang = src || 'plaintext';
-    } else if (callType === 'api') {
-      channel.src = src;
     }
 
-    return channel;
-  }
+    async executeAST(ast) {
+      for (let i = 0; i < ast.length; i++) {
+        const node = ast[i];
 
-  evaluateMathExpr(ch, rawExpr) {
-    // Reemplaza ^ por ** y permite funciones seguras de Math y variables del usuario
-    const normalized = String(rawExpr).replace(/\^/g, '**');
-    const allowedTokens = /^[0-9+\-*/%().\s,a-zA-Z_]+$/;
-    if (!allowedTokens.test(normalized)) {
-      throw new Error(`Expresión matemática no válida: '${rawExpr}'`);
-    }
-
-    const scopeVars = Object.fromEntries(this.vars.entries());
-    const helperScope = {
-      ...scopeVars,
-      ans: ch.props.ans ?? 0,
-      result: ch.props.result ?? 0,
-      pi: Math.PI,
-      PI: Math.PI,
-      e: Math.E,
-      E: Math.E,
-      sin: Math.sin,
-      cos: Math.cos,
-      tan: Math.tan,
-      asin: Math.asin,
-      acos: Math.acos,
-      atan: Math.atan,
-      sqrt: Math.sqrt,
-      cbrt: Math.cbrt,
-      pow: Math.pow,
-      abs: Math.abs,
-      floor: Math.floor,
-      ceil: Math.ceil,
-      round: Math.round,
-      log: Math.log,
-      log10: Math.log10,
-      min: Math.min,
-      max: Math.max,
-      clamp: (v, lo, hi) => Math.min(Math.max(v, lo), hi),
-      map: (v, inMin, inMax, outMin, outMax) => ((v - inMin) * (outMax - outMin)) / (inMax - inMin) + outMin,
-      lerp: (a, b, t) => a + (b - a) * t
-    };
-
-    const keys = Object.keys(helperScope);
-    const values = Object.values(helperScope);
-    const fn = new Function(...keys, `"use strict"; return (${normalized});`);
-    const value = fn(...values);
-
-    if (typeof value !== 'number' || Number.isNaN(value)) {
-      throw new Error(`La expresión matemática '${rawExpr}' no produjo un número válido`);
-    }
-
-    ch.props.result = value;
-    ch.props.ans = value;
-    this.log('MATH', `${rawExpr} = ${value}`);
-    return value;
-  }
-
-  async loadWasmModule(ch, url) {
-    try {
-      const response = await fetch(url);
-      const bytes = await response.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(bytes, {
-        env: {
-          print: (val) => this.log('WASM', val)
+        if (node.type === 'CallDirective') {
+          const factory = ChannelFactories[node.channel];
+          if (!factory) {
+            throw new Error('[Línea ' + node.line + '] Canal no soportado: ' + node.channel);
+          }
+          const instance = factory(this, node.args);
+          this.channels[node.alias] = instance;
+          if (!this.channels[node.channel]) {
+            this.channels[node.channel] = instance;
+          }
+          continue;
         }
-      });
-      ch.wasmExports = instance.exports;
-      this.log('WASM', `Módulo cargado (${Object.keys(ch.wasmExports).join(', ')})`);
-    } catch (err) {
-      this.log('WARN', `Error cargando WASM '${url}': ${err.message}`);
-    }
-  }
 
-  executeJS(ch, code) {
-    try {
-      const fn = new Function('qps', 'channels', 'vars', code);
-      const res = fn(this, this.channels, this.vars);
-      ch.props.result = res;
-      this.log('JS', `Código JS ejecutado en '${ch.alias}'`);
-      return res;
-    } catch (err) {
-      this.log('ERROR', `Error en (call:js): ${err.message}`);
-      throw err;
-    }
-  }
-
-  async executeOtherLanguage(ch, code) {
-    const lang = String(ch.props.lang || 'plaintext').toLowerCase();
-    const runner = this.languageRunners.get(lang);
-
-    if (runner) {
-      const out = await runner(code, this);
-      ch.props.result = out;
-      this.log('OTHER', `Ejecutado bloque '${lang}' mediante motor registrado`);
-      return out;
-    }
-
-    if (lang === 'python' && typeof window !== 'undefined' && window.pyodide) {
-      const out = await window.pyodide.runPythonAsync(code);
-      ch.props.result = out;
-      this.log('OTHER', `Ejecutado Python vía Pyodide`);
-      return out;
-    }
-
-    if (typeof document !== 'undefined') {
-      const script = document.createElement('script');
-      script.type = `text/${lang}`;
-      script.dataset.qpsOther = ch.alias;
-      script.textContent = code;
-      document.body.appendChild(script);
-      ch.element = script;
-      this.log('OTHER', `Bloque '${lang}' incrustado en DOM (<script type="text/${lang}">)`);
-    }
-  }
-
-  async fetchApi(ch, overrideUrl) {
-    const url = overrideUrl || ch.src;
-    if (!url) throw new Error(`Canal API '${ch.alias}' no tiene URL asignada`);
-
-    const method = (ch.props.method || 'GET').toUpperCase();
-    const headers = typeof ch.props.headers === 'string'
-      ? JSON.parse(ch.props.headers || '{}')
-      : (ch.props.headers || {});
-
-    const fetchOpts = { method, headers };
-    if (method !== 'GET' && method !== 'HEAD' && ch.props.body != null) {
-      fetchOpts.body = typeof ch.props.body === 'object'
-        ? JSON.stringify(ch.props.body)
-        : String(ch.props.body);
-    }
-
-    const res = await fetch(url, fetchOpts);
-    ch.props.status = res.status;
-    const contentType = res.headers.get('content-type') || '';
-    ch.props.data = contentType.includes('application/json')
-      ? await res.json()
-      : await res.text();
-
-    this.log('API', `${method} ${url} -> HTTP ${res.status}`);
-    return ch.props.data;
-  }
-
-  async setChannelProp(ch, prop, value) {
-    ch.props[prop] = value;
-    const el = ch.element;
-
-    if (ch.mediaType === 'math' && prop === 'expr') {
-      return this.evaluateMathExpr(ch, value);
-    }
-
-    if (ch.mediaType === 'js' && prop === 'code') {
-      this.executeJS(ch, value);
-      return;
-    }
-
-    if (ch.mediaType === 'other' && prop === 'code') {
-      await this.executeOtherLanguage(ch, value);
-      return;
-    }
-
-    if (ch.mediaType === 'favicon') {
-      if (prop === 'src' && el) el.href = value;
-      if (prop === 'svg' && el) {
-        el.href = 'data:image/svg+xml,' + encodeURIComponent(value);
-      }
-      this.log('FAVICON', `Favicon actualizado`);
-      return;
-    }
-
-    if (ch.mediaType === 'vectorials' && el) {
-      if (prop === 'svg' || prop === 'html') el.innerHTML = value;
-      else if (prop === 'src' || prop === 'data') el.innerHTML = `<img src="${value}" alt="${ch.alias}" />`;
-      else if (prop === 'class') el.className = value;
-      this.log('VECTOR', `${ch.alias}.${prop} actualizado`);
-      return;
-    }
-
-    if (ch.mediaType === 'wasm' && prop === 'src') {
-      ch.src = value;
-      await this.loadWasmModule(ch, value);
-      return;
-    }
-
-    if (prop === 'src') {
-      ch.src = value;
-      if (el) el.src = value;
-    } else if (prop === 'html' && el) {
-      el.innerHTML = value;
-    } else if (prop === 'append' && el) {
-      el.insertAdjacentHTML('beforeend', value);
-    } else if (prop === 'code' && el) {
-      el.textContent = value;
-    } else if (prop === 'class' && el) {
-      el.className = value;
-    } else if (prop === 'volume' && el) {
-      if (value <= 100) {
-        el.volume = Math.max(0, value / 100);
-        if (ch.gainNode) ch.gainNode.gain.value = 1;
-      } else {
-        el.volume = 1;
-        this.ensureGainNode(ch).gain.value = value / 100;
-      }
-    } else if (prop === 'speed' && el) {
-      el.playbackRate = value;
-    } else if (prop === 'loop' && el) {
-      el.loop = Boolean(value);
-    } else if (prop === 'muted' && el) {
-      el.muted = Boolean(value);
-    } else if (prop === 'seek' && el) {
-      el.currentTime = value;
-    }
-
-    this.log('PROP', `${ch.alias}.${prop} actualizado`);
-  }
-
-  ensureGainNode(ch) {
-    if (!ch.gainNode && typeof AudioContext !== 'undefined' && ch.element) {
-      this.audioCtx = this.audioCtx || new AudioContext();
-      const source = this.audioCtx.createMediaElementSource(ch.element);
-      const gain = this.audioCtx.createGain();
-      source.connect(gain);
-      gain.connect(this.audioCtx.destination);
-      ch.gainNode = gain;
-    }
-    return ch.gainNode;
-  }
-
-  async runChannelCommand(ch, command, args) {
-    const targetRef = args[0] || ch.alias;
-    ch.props.ps = command;
-
-    // Comandos Math: calc.eval("2 + 2") o calc.clamp(150, 0, 100) o calc.sqrt(16)
-    if (ch.mediaType === 'math') {
-      if (command === 'eval' || command === 'calc') {
-        return this.evaluateMathExpr(ch, args[0]);
-      }
-      const mathExpr = `${command}(${args.map(a => typeof a === 'string' ? `"${a}"` : a).join(', ')})`;
-      return this.evaluateMathExpr(ch, mathExpr);
-    }
-
-    if (ch.mediaType === 'wasm') {
-      if (!ch.wasmExports) throw new Error(`Módulo WASM '${ch.alias}' aún no está instanciado`);
-      if (command === 'call') {
-        const fnName = args[0];
-        const fnArgs = args.slice(1);
-        if (typeof ch.wasmExports[fnName] !== 'function') {
-          throw new Error(`Función WASM '${fnName}' no exportada en '${ch.alias}'`);
+        if (node.type === 'Assignment') {
+          const targetObj = this.channels[node.target];
+          if (!targetObj) {
+            this.vars[node.target + '.' + node.property] = node.value;
+            continue;
+          }
+          if (node.property in targetObj || typeof targetObj === 'object') {
+            targetObj[node.property] = node.value;
+          }
+          continue;
         }
-        return ch.wasmExports[fnName](...fnArgs);
+
+        if (node.type === 'ReadyDirective') {
+          if (this.pendingPromises.length > 0) {
+            await Promise.all(this.pendingPromises);
+            this.pendingPromises = [];
+          }
+          this.isReady = true;
+          while (this.postReadyQueue.length > 0) {
+            const task = this.postReadyQueue.shift();
+            task();
+          }
+        }
       }
-      if (typeof ch.wasmExports[command] === 'function') {
-        return ch.wasmExports[command](...args);
+
+      // Si el script no incluyó explícitamente 'ready for play;', ejecutar cola pendiente al final
+      if (!this.isReady) {
+        if (this.pendingPromises.length > 0) {
+          await Promise.all(this.pendingPromises);
+          this.pendingPromises = [];
+        }
+        this.isReady = true;
+        while (this.postReadyQueue.length > 0) {
+          const task = this.postReadyQueue.shift();
+          task();
+        }
       }
     }
 
-    if (ch.mediaType === 'api') {
-      if (command === 'fetch' || command === 'send') {
-        return await this.fetchApi(ch, args[0]);
-      }
-      if (command === 'get') {
-        ch.props.method = 'GET';
-        return await this.fetchApi(ch, args[0]);
-      }
-      if (command === 'post') {
-        ch.props.method = 'POST';
-        if (args[0] !== undefined) ch.props.body = args[0];
-        return await this.fetchApi(ch);
-      }
-    }
-
-    if (ch.mediaType === 'js' && command === 'run') {
-      return this.executeJS(ch, args[0] || ch.props.code);
-    }
-    if (ch.mediaType === 'other' && command === 'run') {
-      return await this.executeOtherLanguage(ch, args[0] || ch.props.code);
-    }
-
-    if (command === 'play') {
-      if (ch.element?.play) {
-        try { await ch.element.play(); } catch (e) { this.log('WARN', e.message); }
-      }
-      this.log('EXEC', `${ch.alias}.ps = play(${targetRef})`);
-    } else if (command === 'pause') {
-      if (ch.element?.pause) ch.element.pause();
-      this.log('EXEC', `${ch.alias}.ps = pause(${targetRef})`);
-    } else if (command === 'stop') {
-      if (ch.element) {
-        if (ch.element.pause) ch.element.pause();
-        if ('currentTime' in ch.element) ch.element.currentTime = 0;
-      }
-      this.log('EXEC', `${ch.alias}.ps = stop(${targetRef})`);
-    } else if (command === 'clear' && ch.element) {
-      ch.element.innerHTML = '';
-    } else if (command === 'load' && args[0]) {
-      await this.setChannelProp(ch, 'src', args[0]);
-    } else {
-      throw new Error(`Comando no soportado en '${ch.alias}': '${command}'`);
+    async runSource(source) {
+      const lexer = new QPSLexer(source);
+      const tokens = lexer.tokenize();
+      const parser = new QPSParser(tokens);
+      const ast = parser.parse();
+      await this.executeAST(ast);
+      return this.api;
     }
   }
-}
 
-if (typeof document !== 'undefined') {
-  window.QPSRuntime = QPSRuntime;
-  document.addEventListener('DOMContentLoaded', async () => {
+  /* ==========================================================================
+     5. AUTO-INICIALIZADOR PARA <script type="text/qps">
+     ========================================================================== */
+  async function bootQPS() {
     const scripts = document.querySelectorAll('script[type="text/qps"]');
-    for (const s of scripts) {
-      const rt = new QPSRuntime();
-      if (s.src) await rt.loadFile(s.src);
-      else if (s.textContent.trim()) await rt.execute(s.textContent);
+    for (let i = 0; i < scripts.length; i++) {
+      const tag = scripts[i];
+      const runtime = new QPSRuntime();
+      global.QPS = runtime.api;
+      global.QPSChannels = runtime.channels;
+
+      if (tag.src) {
+        console.info('[QPS:FILE] Cargando script:', tag.src);
+        const response = await fetch(tag.src);
+        if (!response.ok) {
+          throw new Error('[QPS:FILE] Error HTTP ' + response.status + ' al cargar ' + tag.src);
+        }
+        const code = await response.text();
+        await runtime.runSource(code);
+      } else {
+        await runtime.runSource(tag.textContent || '');
+      }
     }
-  });
-}
+  }
+
+  global.QMediaScript = {
+    version: QPS_VERSION,
+    Lexer: QPSLexer,
+    Parser: QPSParser,
+    Runtime: QPSRuntime,
+    Channels: ChannelFactories,
+    run: async function (code) {
+      const rt = new QPSRuntime();
+      global.QPS = rt.api;
+      global.QPSChannels = rt.channels;
+      return rt.runSource(code);
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () {
+      bootQPS().catch(function (err) { console.error(err); });
+    });
+  } else {
+    bootQPS().catch(function (err) { console.error(err); });
+  }
+})(window);
