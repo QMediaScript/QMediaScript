@@ -300,7 +300,7 @@
   }
 
   /* ==========================================================================
-     3. REGISTRO DE CANALES NATIVOS (v3.2)
+     3. REGISTRO DE CANALES NATIVOS (v3.2 — Todos los canales incluidos)
      ========================================================================== */
   const ChannelFactories = {
     /* --- Canal: favicon --- */
@@ -425,6 +425,87 @@
       };
     },
 
+    /* --- Canal: video --- */
+    video: function (runtime, args) {
+      const el = document.createElement('video');
+      el.setAttribute('data-qps-video', 'true');
+      el.controls = true;
+      el.playsInline = true;
+
+      function setSource(url) {
+        if (!url) return;
+        el.src = String(url);
+        runtime.pendingPromises.push(new Promise(function (resolve) {
+          el.addEventListener('loadedmetadata', resolve, { once: true });
+          el.addEventListener('error', resolve, { once: true });
+        }));
+      }
+
+      if (args && args[0]) {
+        setSource(args[0]);
+      }
+
+      if (runtime.container) {
+        runtime.container.appendChild(el);
+      } else {
+        document.body.appendChild(el);
+      }
+
+      return {
+        element: el,
+        set src(url) { setSource(url); },
+        get src() { return el.src; },
+        set volume(val) { el.volume = Math.max(0, Math.min(1, Number(val))); },
+        get volume() { return el.volume; },
+        set loop(flag) { el.loop = Boolean(flag); },
+        get loop() { return el.loop; },
+        set muted(flag) { el.muted = Boolean(flag); },
+        get muted() { return el.muted; },
+        play() { return el.play(); },
+        pause() { el.pause(); },
+        stop() {
+          el.pause();
+          el.currentTime = 0;
+        },
+        seek(seconds) {
+          el.currentTime = Number(seconds || 0);
+        }
+      };
+    },
+
+    /* --- Canal: image --- */
+    image: function (runtime, args) {
+      const el = document.createElement('img');
+      el.setAttribute('data-qps-image', 'true');
+
+      function setSource(url) {
+        if (!url) return;
+        el.src = String(url);
+        runtime.pendingPromises.push(new Promise(function (resolve) {
+          el.addEventListener('load', resolve, { once: true });
+          el.addEventListener('error', resolve, { once: true });
+        }));
+      }
+
+      if (args && args[0]) {
+        setSource(args[0]);
+      }
+
+      if (runtime.container) {
+        runtime.container.appendChild(el);
+      } else {
+        document.body.appendChild(el);
+      }
+
+      return {
+        element: el,
+        set src(url) { setSource(url); },
+        get src() { return el.src; },
+        set alt(text) { el.alt = String(text || ''); },
+        get alt() { return el.alt; }
+      };
+    },
+
     /* --- Canal: js --- */
     js: function (runtime, args) {
       function executeCode(jsCode) {
@@ -451,7 +532,7 @@
     },
 
     /* --- Canal: math (Operaciones matemáticas, DSP, vectores y rangos) --- */
-    math: function (runtime) {
+    math: function () {
       const api = {
         clamp(val, min, max) {
           return Math.min(Math.max(Number(val), Number(min)), Number(max));
@@ -492,7 +573,7 @@
     },
 
     /* --- Canal: vectorials (Gráficos SVG dinámicos y dibujo en Canvas 2D) --- */
-    vectorials: function (runtime) {
+    vectorials: function () {
       const SVG_NS = 'http://www.w3.org/2000/svg';
 
       return {
@@ -1116,8 +1197,10 @@
      4. RUNTIME E INTÉRPRETE DE EJECUCIÓN (QPSRuntime)
      ========================================================================== */
   class QPSRuntime {
-    constructor() {
+    constructor(options) {
+      const opts = options || {};
       this.version = QPS_VERSION;
+      this.container = opts.container || null;
       this.channels = {};
       this.vars = {};
       this.loadedScripts = new Set();
@@ -1198,7 +1281,6 @@
         }
       }
 
-      // Si el script no incluyó explícitamente 'ready for play;', ejecutar cola pendiente al final
       if (!this.isReady) {
         if (this.pendingPromises.length > 0) {
           await Promise.all(this.pendingPromises);
@@ -1253,8 +1335,8 @@
     Parser: QPSParser,
     Runtime: QPSRuntime,
     Channels: ChannelFactories,
-    run: async function (code) {
-      const rt = new QPSRuntime();
+    run: async function (code, options) {
+      const rt = new QPSRuntime(options);
       global.QPS = rt.api;
       global.QPSChannels = rt.channels;
       return rt.runSource(code);
